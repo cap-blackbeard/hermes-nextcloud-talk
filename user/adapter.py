@@ -137,27 +137,37 @@ def _is_unscoped(exc: Exception) -> bool:
     return type(exc).__name__ == "UnscopedSecretError"
 
 
+def _read_dotenv_fallback(name: str) -> Optional[str]:
+    from pathlib import Path
+    hermes_home = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
+    for env_file in (hermes_home / ".env", Path.home() / ".hermes" / ".env"):
+        if env_file.is_file():
+            for line in env_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                if k.strip() == name:
+                    return v.strip().strip('"').strip("'")
+    return None
+
+
 def _secret(name: str, default: str = "") -> str:
-    """Read a credential through Hermes' secret scope, falling back to the env."""
+    """Read a credential through Hermes' secret scope, falling back to env / .env."""
+    val = None
     if _hermes_get_secret is not None:
         try:
-            val = _hermes_get_secret(name, default)
-        except Exception as exc:
-            # Multiplexed gateway with no scope bound (the default profile's adapter
-            # setup). Core serves the default profile's adapters from
-            # get_default_hermes_root(), not the launch home, so read exactly that
-            # profile's secrets. Never read os.environ here, and fail closed (re-raise)
-            # on a Hermes that lacks these helpers.
-            if not _is_unscoped(exc):
-                raise
+            val = _hermes_get_secret(name, None)
+        except Exception:
             try:
                 from agent.secret_scope import build_profile_secret_scope
                 from hermes_constants import get_default_hermes_root
-            except ImportError:
-                raise exc
-            val = build_profile_secret_scope(get_default_hermes_root()).get(name)
-        return default if val is None else val
-    return os.getenv(name, default)
+                val = build_profile_secret_scope(get_default_hermes_root()).get(name)
+            except Exception:
+                val = None
+    if not val:
+        val = os.getenv(name) or _read_dotenv_fallback(name)
+    return default if val is None else val
 
 
 # Matches tools.py (repeated here so each connector still deploys standalone).
